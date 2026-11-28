@@ -7,6 +7,8 @@ export UNITY_NO_BANNER=1
 export UNITY_NO_PAGER=1
 
 dry_run="${SPELLBOUND_SETUP_DRY_RUN:-0}"
+organisation_name="Spellbound-Studios"
+repositories_keeping_their_name=(.github Roadmap claude-skills BuildPipeline SpellboundDocs Template GameTemplate)
 studio_plugins=(spellbound spellbound-networking)
 studio_marketplace_name="spellbound-skills"
 studio_marketplace_repository="Spellbound-Studios/claude-skills"
@@ -22,6 +24,13 @@ application_argument=""
 application=""
 repositories=()
 folders=()
+named_repositories=()
+every_repository="false"
+project_repositories=()
+project_folders=()
+opened_folders=()
+cloned_count=0
+present_count=0
 steps_done=()
 steps_skipped=()
 current_step=""
@@ -118,6 +127,13 @@ valid_application() {
 
 folder_for() {
     local name="${1#*/}"
+    local kept
+    for kept in "${repositories_keeping_their_name[@]}"; do
+        if [ "$name" = "$kept" ]; then
+            printf '%s/%s\n' "$into" "$name"
+            return 0
+        fi
+    done
     case "$name" in
         *Dev) printf '%s/%s\n' "$into" "$name" ;;
         *) printf '%s/%sDev\n' "$into" "$name" ;;
@@ -199,8 +215,13 @@ parse_arguments() {
                 application_argument="${2,,}"
                 shift 2
                 ;;
+            --all)
+                every_repository="true"
+                shift
+                ;;
             -*)
-                stop "The option $1 is not known, so use only --into and --application, then run the line again."
+                stop "The option $1 is not known, so use only --into, --application and --all," \
+                    "then run the setup command again."
                 ;;
             *)
                 repository="${1%.git}"
@@ -213,6 +234,9 @@ parse_arguments() {
                 ;;
         esac
     done
+    if [ "$every_repository" = "true" ] && [ "${#repositories[@]}" -gt 0 ]; then
+        stop "Name repositories or use --all, not both, then run the setup command again."
+    fi
     if [ -n "$application_argument" ] && ! valid_application "$application_argument"; then
         stop "Put maya, blender or none after --application, then run the line again."
     fi
@@ -223,7 +247,7 @@ parse_arguments() {
         into="$(remembered_folder || true)"
     fi
     if [ -z "$into" ]; then
-        into="$HOME/Spellbound"
+        into="$HOME/spellbound"
     fi
     into="$(folder_path "$into")"
     if ! rememberable_folder "$into"; then
@@ -233,6 +257,30 @@ parse_arguments() {
     for repository in "${repositories[@]}"; do
         folders+=("$(folder_for "$repository")")
     done
+    named_repositories=("${repositories[@]}")
+}
+
+list_organisation_repositories() {
+    local listing
+    listing="$("$github_command" repo list "$organisation_name" --limit 200 --json name,isArchived \
+        --jq '.[] | [.name, .isArchived] | @tsv' </dev/null 2>/dev/null)" \
+        || stop "GitHub did not list the repositories of $organisation_name, so $retry_sentence"
+    local name
+    local archived
+    while IFS=$'\t' read -r name archived; do
+        archived="${archived%$'\r'}"
+        if [ "$archived" = "false" ] && [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            repositories+=("$organisation_name/$name")
+            folders+=("$(folder_for "$organisation_name/$name")")
+        fi
+    done <<< "$listing"
+    if [ "${#repositories[@]}" -eq 0 ]; then
+        stop "GitHub listed no repository of $organisation_name that you can read, so ask an organisation owner" \
+            "to give you access, then $retry_sentence"
+    fi
+    say ""
+    say "The option --all clones every repository of $organisation_name that is not archived," \
+        "${#repositories[@]} in all, and skips the ones already in $(windows_path "$into")."
 }
 
 install_with_winget() {
@@ -727,6 +775,7 @@ step_clone() {
     local changed="false"
     local pulled="false"
     if [ -e "$folder" ]; then
+        present_count=$((present_count + 1))
         local origin=""
         if [ -e "$folder/.git" ]; then
             origin="$(git -C "$folder" remote get-url origin 2>/dev/null || true)"
@@ -770,6 +819,7 @@ step_clone() {
             pulled="true"
         fi
     else
+        cloned_count=$((cloned_count + 1))
         if [ ! -d "$into" ]; then
             run mkdir -p "$into"
         fi
@@ -845,20 +895,21 @@ step_registry_watch() {
     begin_step "10" "Registry items and notifications"
     local owner=""
     local repository
-    for repository in "${repositories[@]}"; do
+    for repository in "${project_repositories[@]}"; do
         if [ "${repository#*/}" != "ArtRegistry" ]; then
             owner="${repository%%/*}"
             break
         fi
     done
     if [ -z "$owner" ]; then
-        step_skipped "Only the art registry was named, so there is nothing to fetch or watch."
+        step_skipped "No Unity project other than the art registry is in the folder, so there is nothing to fetch" \
+            "or watch."
         return 0
     fi
     local index
-    for index in "${!repositories[@]}"; do
-        if [ "${repositories[$index]#*/}" != "ArtRegistry" ]; then
-            fetch_registry_items "${repositories[$index]}" "${folders[$index]}"
+    for index in "${!project_repositories[@]}"; do
+        if [ "${project_repositories[$index]#*/}" != "ArtRegistry" ]; then
+            fetch_registry_items "${project_repositories[$index]}" "${project_folders[$index]}"
         fi
     done
     local subscribed
@@ -931,6 +982,58 @@ fetch_registry_items() {
             ;;
     esac
     close_project_without_window "$folder"
+    opened_folders+=("$folder")
+}
+
+opened_this_run() {
+    local folder
+    for folder in "${opened_folders[@]}"; do
+        if [ "$folder" = "$1" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+unity_project() {
+    local folder="$1"
+    if [ -f "$folder/ProjectSettings/ProjectVersion.txt" ]; then
+        return 0
+    fi
+    [ "$dry_run" = "1" ] && [ "$every_repository" != "true" ] && [ ! -d "$folder" ]
+}
+
+read_projects() {
+    project_repositories=()
+    project_folders=()
+    local index
+    for index in "${!repositories[@]}"; do
+        if unity_project "${folders[$index]}"; then
+            project_repositories+=("${repositories[$index]}")
+            project_folders+=("${folders[$index]}")
+        fi
+    done
+}
+
+announce_project_opens() {
+    local count=0
+    local index
+    for index in "${!project_repositories[@]}"; do
+        if [ "${project_repositories[$index]#*/}" != "ArtRegistry" ] \
+            || [ ! -f "${project_folders[$index]}/Library/spellbound/opened-by-setup.txt" ]; then
+            count=$((count + 1))
+        fi
+    done
+    if [ "$count" -eq 0 ]; then
+        return 0
+    fi
+    say ""
+    if [ "$count" -eq 1 ]; then
+        say "The setup now opens 1 Unity project without a window, which takes a few minutes the first time."
+    else
+        say "The setup now opens $count Unity projects without a window, a few minutes each the first time," \
+            "so this takes a while."
+    fi
 }
 
 step_open_project() {
@@ -938,15 +1041,19 @@ step_open_project() {
     local folder="$2"
     local name="${repository#*/}"
     begin_step "11" "Open $repository once" "11 ($name)"
-    if [ -f "$folder/Library/Spellbound/opened-by-setup.txt" ]; then
+    if [ -f "$folder/Library/spellbound/opened-by-setup.txt" ]; then
         step_skipped "The project was opened on an earlier run."
         return 0
     fi
-    open_project_without_window "$folder"
-    close_project_without_window "$folder"
+    if opened_this_run "$folder"; then
+        say "The project was opened to fetch the art registry's items, so its packages are resolved already."
+    else
+        open_project_without_window "$folder"
+        close_project_without_window "$folder"
+    fi
     if [ "$dry_run" != "1" ]; then
-        mkdir -p "$folder/Library/Spellbound"
-        date -u '+%Y-%m-%d %H:%M' > "$folder/Library/Spellbound/opened-by-setup.txt"
+        mkdir -p "$folder/Library/spellbound"
+        date -u '+%Y-%m-%d %H:%M' > "$folder/Library/spellbound/opened-by-setup.txt"
     fi
     step_done
 }
@@ -1021,7 +1128,13 @@ shell_block() {
         '        local recorded' \
         '        fetched="$(git hash-object --no-filters "$staging/setup.sh")"' \
         '        recorded="$(cat .spellbound/setup.hash 2>/dev/null)"' \
-        '        if [ "$#" -gt 0 ] || [ "$fetched" != "$recorded" ]; then' \
+        '        if [ "$#" -gt 0 ] || [ "$fetched" != "$recorded" ]; then'
+    if [ "$every_repository" = "true" ]; then
+        printf '%s\n' '            [ "$#" -gt 0 ] || set -- --all'
+    elif [ "${#named_repositories[@]}" -gt 0 ]; then
+        printf '            [ "$#" -gt 0 ] || set -- %s\n' "${named_repositories[*]}"
+    fi
+    printf '%s\n' \
         '            bash "$staging/setup.sh" "$@"' \
         '        fi' \
         '    fi' \
@@ -1191,6 +1304,17 @@ print_summary() {
     else
         say "No step was skipped."
     fi
+    if [ "${#repositories[@]}" -gt 0 ]; then
+        local cloned_sentence="$cloned_count repositories were cloned"
+        if [ "$cloned_count" -eq 1 ]; then
+            cloned_sentence="1 repository was cloned"
+        fi
+        if [ "$present_count" -eq 1 ]; then
+            say "$cloned_sentence and 1 was already there."
+        else
+            say "$cloned_sentence and $present_count were already there."
+        fi
+    fi
     say "Here is what to do next."
     if [ "$shell_block_changed" = "true" ]; then
         say "Open a new Git Bash window and type spellbound: it opens $(windows_path "$into")," \
@@ -1200,9 +1324,17 @@ print_summary() {
         say "Run the same line again with a repository after it, such as Spellbound-Studios/ArtRegistry."
         return 0
     fi
-    for folder in "${folders[@]}"; do
-        say "Open Unity Hub, press Add, choose Add project from disk and pick the folder $(windows_path "$folder")."
-    done
+    if [ "${#project_folders[@]}" -eq 1 ]; then
+        say "Open Unity Hub, press Add, choose Add project from disk and pick the folder" \
+            "$(windows_path "${project_folders[0]}")."
+    elif [ "${#project_folders[@]}" -gt 1 ]; then
+        local project_paths=()
+        for folder in "${project_folders[@]}"; do
+            project_paths+=("$(windows_path "$folder")")
+        done
+        say "Open Unity Hub, press Add, choose Add project from disk and pick each of these folders in turn:" \
+            "$(join_words "${project_paths[@]}")."
+    fi
     if [ "$application" = "maya" ] && registry_named; then
         maya_menu_sentence
     fi
@@ -1219,6 +1351,9 @@ main() {
     step_ssh_key
     step_unity_command_line
     step_unity_hub
+    if [ "$every_repository" = "true" ]; then
+        list_organisation_repositories
+    fi
     if [ "${#repositories[@]}" -eq 0 ]; then
         step_folder
         say ""
@@ -1232,12 +1367,14 @@ main() {
     for index in "${!repositories[@]}"; do
         step_clone "${repositories[$index]}" "${folders[$index]}"
     done
-    for index in "${!repositories[@]}"; do
-        step_editor "${repositories[$index]}" "${folders[$index]}"
+    read_projects
+    for index in "${!project_repositories[@]}"; do
+        step_editor "${project_repositories[$index]}" "${project_folders[$index]}"
     done
+    announce_project_opens
     step_registry_watch
-    for index in "${!repositories[@]}"; do
-        step_open_project "${repositories[$index]}" "${folders[$index]}"
+    for index in "${!project_repositories[@]}"; do
+        step_open_project "${project_repositories[$index]}" "${project_folders[$index]}"
     done
     step_maya_menu
     step_folder

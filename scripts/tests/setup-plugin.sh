@@ -161,11 +161,11 @@ if [ "$(grep -c 'gh auth refresh' "$calls")" -ne 1 ] \
     fail "one_sign_in: the GitHub sign-in did not ask for both scopes in one refresh"
 fi
 
-if ! awk '/^main\(\) \{/ { inside = 1 } inside && /return 0/ { returned = NR }
+if ! awk '/^main\(\) \{/ { inside = 1 } inside && /list_organisation_repositories/ { returned = NR }
     inside && /step_studio_plugin/ { plugin = NR } inside && /step_application/ { application = NR }
     inside && /^\}/ { inside = 0 }
     END { exit !(returned && plugin > returned && application > plugin) }' "$setup_script"; then
-    fail "order: main does not run the studio plugin part after the tool-only return and before step_application"
+    fail "order: main does not run the studio plugin part after the repositories are listed and before step_application"
 fi
 
 run_case registry_only "'repo'" "" "" "" Spellbound-Studios/ArtRegistry
