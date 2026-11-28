@@ -51,6 +51,7 @@ printf 'called: gh %s\n' "$*" >> "$STUB_CALLS"
 case "$1 $2" in
     "auth status") printf '%s\n' "github.com" "  - Token scopes: 'admin:public_key', 'project', 'repo'" ;;
     "api user") printf '%s\n' "fixture-login" ;;
+    "repo list") printf '%s\t%s\n' Game false Sample false Tools false Retired true ;;
 esac
 exit 0
 STUB
@@ -75,6 +76,10 @@ if [ "$1" = "clone" ]; then
     : > "$3/.githooks/pre-push"
     printf '%s\n' 'printf "called: repository setup in %s\n" "$(basename "$PWD")" >> "$STUB_CALLS"' \
         'exit "${STUB_REPOSITORY_SETUP_EXIT:-0}"' > "$3/scripts/setup.sh"
+    if [[ "$2" == *Game.git ]]; then
+        mkdir -p "$3/ProjectSettings"
+        printf 'm_EditorVersion: 6000.4.8f1\n' > "$3/ProjectSettings/ProjectVersion.txt"
+    fi
     exit 0
 fi
 case "$3 $4" in
@@ -127,13 +132,20 @@ if [ "$output" != "$(printf 'D:/dev/unity/spellbound\n%.0s' 1 2 3 4)" ]; then
     fail "folder_path: Windows and Git Bash forms do not all become D:/dev/unity/spellbound"
 fi
 
-in_setup "$home" 'printf "%s\n" "$(folder_path "$HOME/Spellbound")"'
+in_setup "$home" 'into=D:/studio; for repository in Spellbound-Studios/Core Spellbound-Studios/SaboteurDev \
+    Spellbound-Studios/Roadmap; do folder_for "$repository"; done'
+record folder_names
+if [ "$output" != "$(printf '%s\n' D:/studio/CoreDev D:/studio/SaboteurDev D:/studio/Roadmap)" ]; then
+    fail "folder_names: Core, SaboteurDev and Roadmap did not become CoreDev, SaboteurDev and Roadmap"
+fi
+
+in_setup "$home" 'printf "%s\n" "$(folder_path "$HOME/spellbound")"'
 default_folder="$output"
 unset SPELLBOUND_HOME
 folder_from "$home"
-record default
-if [ "$status" -ne 0 ] || [ "$output" != "$default_folder" ] || [[ "$output" != */Spellbound ]]; then
-    fail "default: the folder is not the home folder's Spellbound"
+record default_lowercase
+if [ "$status" -ne 0 ] || [ "$output" != "$default_folder" ] || [[ "$output" != */spellbound ]]; then
+    fail "default: the folder is not the home folder's spellbound, in lowercase"
 fi
 
 folder_from "$home" --into D:/dev/unity/spellbound
@@ -321,7 +333,7 @@ printf '%s\n' "# >>> Spellbound setup >>>" 'export SPELLBOUND_HOME="$(touch "$HO
     "# <<< Spellbound setup <<<" > "$hostile_home/.bashrc"
 folder_from "$hostile_home"
 record hostile_value
-if [ -e "$hostile_home/evaluated" ] || [[ "$output" != */Spellbound ]]; then
+if [ -e "$hostile_home/evaluated" ] || [[ "$output" != */spellbound ]]; then
     fail "hostile_value: a remembered value outside the strict pattern was evaluated or used"
 fi
 
@@ -387,6 +399,110 @@ if [ "$status" -ne 0 ] || ! printf '%s\n' "$output" | grep -qF "The folder's own
     fail "failing_repository_setup: the exit code of the repository's own setup was not said"
 fi
 
+repositories_home="$workspace/repositories-home"
+mkdir -p "$repositories_home"
+calls="$workspace/repositories-calls.txt"
+run_repositories() {
+    local folder="$1"
+    shift
+    : > "$calls"
+    output="$(STUB_CALLS="$calls" HOME="$repositories_home" SPELLBOUND_SETUP_DRY_RUN=0 \
+        PATH="$workspace/local:$workspace/bin:$PATH" \
+        bash -c 'source "$1"; folder="$2"; shift 2
+            for quiet in check_operating_system step_git step_github step_ssh_key step_unity_command_line \
+                step_unity_hub step_studio_plugin step_application step_folder; do
+                eval "$quiet() { :; }"
+            done
+            main --into "$folder" "$@"' _ "$setup_script" "$folder" "$@" </dev/null 2>&1)"
+    status=$?
+}
+clone_calls() {
+    grep -c "^called: git clone git@github.com:Spellbound-Studios/$1\.git " "$calls"
+}
+
+every_folder="$workspace/every"
+mkdir -p "$every_folder/SampleDev/.git"
+run_repositories "$every_folder" --all
+record every_repository
+transcript="$transcript"$'\n'"and recorded:"$'\n'"$(cat "$calls")"
+if [ "$status" -ne 0 ]; then
+    fail "every_repository: exited $status"
+fi
+if ! grep -qF "called: gh repo list Spellbound-Studios --limit 200 --json name,isArchived " "$calls"; then
+    fail "every_repository: the organisation's repositories were not read from GitHub"
+fi
+if [ "$(clone_calls Game)" -ne 1 ] || [ "$(clone_calls Tools)" -ne 1 ]; then
+    fail "every_repository: a repository that is not archived was not cloned"
+fi
+if [ "$(clone_calls Retired)" -ne 0 ]; then
+    fail "every_repository: the archived repository was cloned"
+fi
+if [ "$(clone_calls Sample)" -ne 0 ]; then
+    fail "every_repository: the repository already in the folder was cloned again"
+fi
+if [ "$(grep -c '^called: unity open ' "$calls")" -ne 1 ] || ! grep -q '^called: unity open .*GameDev ' "$calls"; then
+    fail "every_repository: Unity did not open exactly the one clone that holds ProjectSettings/ProjectVersion.txt"
+fi
+if ! printf '%s\n' "$output" | grep -qxF \
+    "The setup now opens 1 Unity project without a window, which takes a few minutes the first time."; then
+    fail "every_repository: no sentence says how many projects open before the first one does"
+fi
+if ! printf '%s\n' "$output" | grep -qxF "2 repositories were cloned and 1 was already there."; then
+    fail "every_repository: the summary does not count the clones and the repositories already there"
+fi
+if printf '%s\n' "$output" | grep -qF "nothing was cloned"; then
+    fail "every_repository: the run still says nothing was cloned"
+fi
+
+none_folder="$workspace/none"
+run_repositories "$none_folder"
+record no_repository
+if [ "$status" -ne 0 ] || grep -q '^called: gh repo list' "$calls" || grep -q '^called: git clone ' "$calls"; then
+    fail "no_repository: exited $status, or a run with no repository and no --all listed or cloned repositories"
+fi
+if ! printf '%s\n' "$output" | grep -qxF "No repository was named, so nothing was cloned."; then
+    fail "no_repository: the run does not say that nothing was cloned"
+fi
+
+named_folder="$workspace/named"
+run_repositories "$named_folder" Spellbound-Studios/Game
+record named_repository
+if [ "$status" -ne 0 ] || grep -q '^called: gh repo list' "$calls"; then
+    fail "named_repository: exited $status or read the organisation's repositories"
+fi
+if [ "$(grep -c '^called: git clone ' "$calls")" -ne 1 ] || [ "$(clone_calls Game)" -ne 1 ]; then
+    fail "named_repository: a run naming one repository did not clone only it"
+fi
+if ! printf '%s\n' "$output" | grep -qxF "1 repository was cloned and 0 were already there."; then
+    fail "named_repository: the summary does not count the one clone"
+fi
+
+artist_home="$workspace/artist-home"
+mkdir -p "$artist_home"
+in_setup "$artist_home" 'parse_arguments --into "$1" Spellbound-Studios/ArtRegistry; step_folder' "$workspace/artist"
+printf '%s\n' ': a newer setup' >> "$workspace/raw/setup.sh"
+: > "$shell_calls"
+output="$(STUB_CALLS="$shell_calls" HOME="$artist_home" PATH="$workspace/bin:$PATH" \
+    bash -c 'unset SPELLBOUND_HOME; source "$HOME/.bashrc"; spellbound' 2>&1)"
+status=$?
+record named_rerun
+if ! printf '%s\n' "$output" | grep -qE '^setup ran with: Spellbound-Studios/ArtRegistry, from '; then
+    fail "named_rerun: spellbound did not run a changed setup again with the repositories the folder was set up with"
+fi
+
+engineer_home="$workspace/engineer-home"
+mkdir -p "$engineer_home"
+in_setup "$engineer_home" 'parse_arguments --into "$1" --all; step_folder' "$workspace/engineer"
+printf '%s\n' ': a setup newer again' >> "$workspace/raw/setup.sh"
+: > "$shell_calls"
+output="$(STUB_CALLS="$shell_calls" HOME="$engineer_home" PATH="$workspace/bin:$PATH" \
+    bash -c 'unset SPELLBOUND_HOME; source "$HOME/.bashrc"; spellbound' 2>&1)"
+status=$?
+record all_rerun
+if ! printf '%s\n' "$output" | grep -qE '^setup ran with: --all, from '; then
+    fail "all_rerun: spellbound did not run a changed setup again with --all after a run with --all"
+fi
+
 full_home="$workspace/full-home"
 mkdir -p "$full_home"
 printf '%s\n' '[user]' '    name = Fixture Engineer' '    email = fixture@example.com' \
@@ -434,11 +550,15 @@ if [ "${#failures[@]}" -ne 0 ]; then
     exit 1
 fi
 printf '%s\n' "$transcript"
-printf '%s\n' "succeeded: $cases cases; the folder defaults to the home folder's Spellbound, --into and" \
+printf '%s\n' "succeeded: $cases cases; a repository's folder takes Dev unless it has it or keeps its own name," \
+    "the folder defaults to the home folder's spellbound in lowercase, --into and" \
     "SPELLBOUND_HOME choose it in Windows and Git Bash forms, the shell file holds one block replaced in place" \
     "with its endings kept and remembered by a strict pattern on a later run, CLAUDE.md is written only when absent" \
     "and an edited one is kept with the studio's copy beside it, the greeting and settings.json are written once," \
     "a settings.json of its own gets the block printed, spellbound refreshes the folder files, updates the plugins" \
     "and runs its one fetched copy of setup only when it changed, a failed fetch leaves no temporary folder, the" \
-    "repository's own setup runs on every clone or update and says its exit code, and a full dry run writes nothing" \
+    "repository's own setup runs on every clone or update and says its exit code, a run with --all clones every" \
+    "repository not archived and not present and opens only the Unity projects after saying how many, a run with" \
+    "no repository and no --all clones nothing, a run naming one clones only it, spellbound runs a changed setup" \
+    "again with those names or with --all, and a full dry run writes nothing" \
     | paste -sd ' '
