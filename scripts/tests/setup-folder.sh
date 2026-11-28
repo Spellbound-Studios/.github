@@ -421,6 +421,9 @@ if ! printf '%s\n' "$output" | grep -qxF \
     "would run: bash scripts/setup.sh in $full_windows_folder\\SaboteurDev, where the clone holds it"; then
     fail "full_dry_run: the repository's own setup was not printed after the clone"
 fi
+if ! printf '%s\n' "$output" | grep -qE "^would run: unity close .*SaboteurDev.* --force --timeout 60$"; then
+    fail "full_dry_run: the editor close is not forced after its wait"
+fi
 if [ -e "$full_home/.bashrc" ] || [ -e "$full_folder" ]; then
     fail "full_dry_run: the dry run wrote a file"
 fi

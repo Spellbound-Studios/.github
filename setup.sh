@@ -899,8 +899,8 @@ open_project_without_window() {
 close_project_without_window() {
     local project_path
     project_path="$(windows_path "$1")"
-    run "$unity_command" close "$project_path" \
-        || stop "Unity opened $project_path but did not close it, so restart the computer, then run the line again."
+    run "$unity_command" close "$project_path" --force --timeout 60 \
+        || stop "Unity opened $project_path but did not close it, so close the Unity editor yourself, then run the line again."
 }
 
 fetch_registry_items() {
